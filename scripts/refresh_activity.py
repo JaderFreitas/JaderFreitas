@@ -69,6 +69,27 @@ def get_public_calendar():
         raise ValueError("Unexpectedly large response")
     return parse_calendar(body.decode("utf-8"),datetime.now(timezone.utc).date())
 
+def validate_overlap(previous_svg, series):
+    """Avoid replacing an approved authenticated snapshot with a public-only
+    calendar that silently omits most historical activity.
+    Compare overlapping historical dates, excluding three recent days, for
+    ordinary late-arriving contributions and the rolling window boundary.
+    """
+    before = {}
+    for el in ET.fromstring(previous_svg).iter():
+        if el.tag == "{http://www.w3.org/2000/svg}title" and el.text:
+            match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}): (\d+) contributions", el.text)
+            if match:
+                before[date.fromisoformat(match.group(1))] = int(match.group(2))
+    if not before:
+        raise ValueError("Existing graphic lacks a verifiable daily calendar")
+    cutoff = series[-1][0] - timedelta(days=3)
+    common = [(before[d],n) for d,n in series if d<=cutoff and d in before]
+    prior = sum(a for a,b in common)
+    revised = sum(min(a,b) for a,b in common)
+    if prior>=50 and revised<prior*0.8:
+        raise ValueError("Public calendar differs materially from the approved overlapping history; keeping the previous graphic. Review contribution visibility before refreshing.")
+
 def text(x,y,value,size=20,color="#b6cbd3",weight=400,anchor="start"):
     return f'<text x="{x}" y="{y}" fill="{color}" font-family="Arial,Helvetica,sans-serif" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}">{escape(str(value))}</text>'
 
@@ -156,7 +177,10 @@ def render(series):
     return result
 
 if __name__=="__main__":
-    svg=render(get_public_calendar())
+    series=get_public_calendar()
+    if OUT.exists():
+        validate_overlap(OUT.read_text(encoding="utf-8"),series)
+    svg=render(series)
     temp=OUT.with_suffix(".tmp")
     temp.write_text(svg,encoding="utf-8")
     temp.replace(OUT)
